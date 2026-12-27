@@ -122,12 +122,65 @@
   });
 
   /* ---- Contact Form ---- */
+  // Check before sending any email, including automatic confirmations.
+  // A single unusual name, handle or short message is never enough to block.
+  function createInquiryGuard(form) {
+    const key = 'inquiry:lastSentAt';
+    let lastSent = 0;
+
+    function looksGenerated(value) {
+      const word = value.trim();
+      if (!/^[a-zA-Z0-9]{12,}$/.test(word)) return false;
+      const changes = word.match(/[a-z](?=[A-Z])|[A-Z](?=[a-z])/g);
+      return changes !== null && changes.length >= 5;
+    }
+
+    function check() {
+      const field = name => form.elements.namedItem(name);
+      const trap = field('company');
+      if (trap && trap.value.trim()) {
+        // Give a person using aggressive autofill a chance to retry.
+        trap.value = '';
+        return 'We could not verify this message. Try again or call or text (505) 267-0558.';
+      }
+
+      const unusual = ['name', 'message', 'preferred']
+        .map(field)
+        .filter(input => input && looksGenerated(input.value));
+      if (unusual.length >= 2) {
+        return 'Please check your name and describe your request in a few words. You can also call or text (505) 267-0558.';
+      }
+
+      // Keep just a timestamp. Storage can be unavailable in private browsing.
+      try {
+        lastSent = Math.max(lastSent, Number(localStorage.getItem(key)) || 0);
+      } catch { /* Use this page's timestamp instead. */ }
+      const elapsed = Date.now() - lastSent;
+      if (elapsed >= 0 && elapsed < 30000) {
+        return 'Your last message was sent. Please wait ' + Math.ceil((30000 - elapsed) / 1000) + ' seconds before sending another.';
+      }
+      return '';
+    }
+
+    function markSent() {
+      lastSent = Date.now();
+      try {
+        localStorage.setItem(key, String(lastSent));
+      } catch { /* The in-memory timestamp is enough for this page. */ }
+    }
+
+    return { check, markSent };
+  }
+
   const form     = document.getElementById('contactForm');
   const feedback = document.getElementById('formFeedback');
 
   if (form && feedback) {
-    form.addEventListener('submit', function (e) {
+    const guard = createInquiryGuard(form);
+    const submitBtn = form.querySelector('[type="submit"]');
+    form.addEventListener('submit', async function (e) {
       e.preventDefault();
+      if (submitBtn.disabled) return;
 
       // Basic validation
       const nameField    = form.querySelector('#name');
@@ -155,28 +208,34 @@
         return;
       }
 
-      // Send via EmailJS
-      const submitBtn = form.querySelector('[type="submit"]');
+      const problem = guard.check();
+      if (problem) {
+        feedback.hidden = false;
+        feedback.className = 'form-feedback form-feedback--error';
+        feedback.textContent = problem;
+        return;
+      }
+
+      feedback.hidden = true;
       submitBtn.disabled = true;
       submitBtn.textContent = 'Sending…';
-
-      emailjs.sendForm('service_jdvioa3', 'template_rgbtbud', form)
-        .then(function () {
-          feedback.hidden = false;
-          feedback.className = 'form-feedback form-feedback--success';
-          feedback.textContent = 'Thanks! Gavin will be in touch within 24 hours. You can also call or text (505) 267-0558.';
-          form.reset();
-          submitBtn.disabled = false;
-          submitBtn.textContent = 'Send Message';
-          feedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }, function (error) {
-          feedback.hidden = false;
-          feedback.className = 'form-feedback form-feedback--error';
-          feedback.textContent = 'Something went wrong — please call or text (505) 267-0558 directly.';
-          console.error('EmailJS error:', error);
-          submitBtn.disabled = false;
-          submitBtn.textContent = 'Send Message';
-        });
+      try {
+        await emailjs.sendForm('service_jdvioa3', 'template_rgbtbud', form, { blockHeadless: true });
+        guard.markSent();
+        feedback.hidden = false;
+        feedback.className = 'form-feedback form-feedback--success';
+        feedback.textContent = 'Thanks! Gavin will be in touch within 24 hours. You can also call or text (505) 267-0558.';
+        form.reset();
+        feedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } catch (error) {
+        feedback.hidden = false;
+        feedback.className = 'form-feedback form-feedback--error';
+        feedback.textContent = 'Something went wrong — please call or text (505) 267-0558 directly.';
+        console.error('EmailJS error:', error);
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Send Message';
+      }
     });
 
     // Clear error on input
